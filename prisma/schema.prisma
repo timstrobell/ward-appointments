@@ -1,0 +1,178 @@
+// This is your Prisma schema file
+// Prisma is an ORM (Object-Relational Mapping) tool that makes database operations easier
+// Learn more: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// Leader model: Represents ward leaders who have appointment calendars
+// Examples: Bishop, Relief Society President, Young Men President, etc.
+model Leader {
+  id        String   @id @default(cuid()) // Unique identifier for each leader
+  createdAt DateTime @default(now())      // When this record was created
+  updatedAt DateTime @updatedAt           // Automatically updated when record changes
+
+  // Leader information
+  name     String // Full name of the leader
+  email    String @unique // Email address (must be unique)
+  calling  String // Church calling/position (e.g., "Bishop", "Elders Quorum President")
+  phone    String? // Optional phone number
+
+  // Google Calendar integration
+  googleCalendarId     String? // Google Calendar ID to check availability
+  googleRefreshToken   String? // OAuth token to access Google Calendar
+  googleAccessToken    String? // Current access token
+  googleTokenExpiresAt DateTime? // When the access token expires
+
+  // Settings
+  isActive           Boolean @default(true) // Whether this leader is currently accepting appointments
+  appointmentBuffer  Int     @default(15)   // Minutes of buffer time between appointments
+  workingHoursStart  String  @default("09:00") // Start of availability (24hr format: "09:00")
+  workingHoursEnd    String  @default("17:00") // End of availability (24hr format: "17:00")
+  workingDays        String  @default("1,2,3,4,5") // Days available (0=Sun, 6=Sat). "1,2,3,4,5" = Mon-Fri
+
+  // Relations
+  appointments          Appointment[] // All appointments scheduled with this leader
+  leaderAppointmentTypes LeaderAppointmentType[] // Types of appointments this leader handles
+
+  @@index([email]) // Index for faster email lookups
+}
+
+// Member model: Represents ward members who can schedule appointments
+// Also stores metadata for automated reminder logic
+model Member {
+  id        String   @id @default(cuid())
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Basic information
+  name      String
+  email     String? // Optional email
+  phone     String? // Optional phone (needed for SMS)
+  birthdate DateTime? // Used to calculate age and trigger age-based reminders
+
+  // Metadata
+  age              Int? // Calculated from birthdate
+  lastAppointment  DateTime? // Date of most recent appointment
+
+  // Relations
+  appointments Appointment[] // All appointments this member has scheduled
+  reminders    Reminder[]    // All reminders sent to this member
+
+  @@index([phone]) // Index for faster phone lookups
+  @@index([email]) // Index for faster email lookups
+}
+
+// AppointmentType model: Different types of appointments available
+// Examples: "Youth Interview", "Temple Recommend", "Welfare Assistance"
+model AppointmentType {
+  id        String   @id @default(cuid())
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Appointment type details
+  name        String @unique // Name of appointment type (e.g., "Bishop Interview")
+  description String? // Optional description
+  duration    Int     @default(30) // Duration in minutes
+  color       String  @default("#3B82F6") // Hex color for calendar display
+  isActive    Boolean @default(true) // Whether this appointment type is currently available
+
+  // Automated reminder settings
+  autoRemindEnabled Boolean @default(false) // Should system automatically remind members to schedule this?
+  autoRemindDays    Int?    // Days before due date to send reminder
+  autoRemindMessage String? // Custom message for auto-reminders
+
+  // Relations
+  appointments          Appointment[] // All appointments of this type
+  leaderAppointmentTypes LeaderAppointmentType[] // Which leaders can handle this type
+
+  @@index([name])
+}
+
+// LeaderAppointmentType: Junction table for many-to-many relationship
+// Links leaders to the types of appointments they can handle
+// Example: Bishop can handle "Temple Recommend" and "Youth Interview"
+model LeaderAppointmentType {
+  id        String   @id @default(cuid())
+  createdAt DateTime @default(now())
+
+  // Foreign keys
+  leaderId          String
+  appointmentTypeId String
+
+  // Relations
+  leader          Leader          @relation(fields: [leaderId], references: [id], onDelete: Cascade)
+  appointmentType AppointmentType @relation(fields: [appointmentTypeId], references: [id], onDelete: Cascade)
+
+  // Ensure a leader can't have duplicate appointment types
+  @@unique([leaderId, appointmentTypeId])
+  @@index([leaderId])
+  @@index([appointmentTypeId])
+}
+
+// Appointment model: Represents a scheduled appointment
+model Appointment {
+  id        String   @id @default(cuid())
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Foreign keys
+  memberId          String?
+  leaderId          String
+  appointmentTypeId String
+
+  // Appointment details
+  startTime   DateTime // When the appointment starts
+  endTime     DateTime // When the appointment ends
+  status      String   @default("scheduled") // "scheduled", "completed", "cancelled", "no-show"
+  notes       String? // Optional notes from member
+  leaderNotes String? // Optional private notes from leader
+
+  // Google Calendar integration
+  googleEventId String? // ID of event in Google Calendar (for syncing)
+
+  // Relations
+  member          Member?         @relation(fields: [memberId], references: [id], onDelete: SetNull)
+  leader          Leader          @relation(fields: [leaderId], references: [id], onDelete: Cascade)
+  appointmentType AppointmentType @relation(fields: [appointmentTypeId], references: [id], onDelete: Cascade)
+
+  @@index([leaderId])
+  @@index([memberId])
+  @@index([appointmentTypeId])
+  @@index([startTime]) // Index for date-based queries
+  @@index([status])
+}
+
+// Reminder model: Tracks automated reminders sent to members
+// Used to avoid duplicate reminders and track communication history
+model Reminder {
+  id        String   @id @default(cuid())
+  createdAt DateTime @default(now())
+
+  // Foreign keys
+  memberId          String
+  appointmentTypeId String?
+
+  // Reminder details
+  type        String   @default("sms") // "sms" or "email"
+  message     String   // The reminder message sent
+  sentAt      DateTime @default(now()) // When the reminder was sent
+  status      String   @default("sent") // "sent", "delivered", "failed"
+
+  // Twilio-specific fields
+  twilioSid   String? // Twilio message SID for tracking
+  twilioError String? // Error message if sending failed
+
+  // Relations
+  member Member @relation(fields: [memberId], references: [id], onDelete: Cascade)
+
+  @@index([memberId])
+  @@index([sentAt])
+  @@index([status])
+}
